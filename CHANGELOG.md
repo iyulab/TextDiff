@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [Unreleased]
+## [1.4.1] — 2026-12-27
 
 ### Fixed
 - Hunk header line numbers are now used. When the same code repeats, a hunk is applied at the best match nearest to its stated line, shifted by the drift of the previous hunk, instead of possibly changing an earlier copy. Diffs without line numbers are matched by score as before.
