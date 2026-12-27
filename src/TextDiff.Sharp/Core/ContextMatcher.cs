@@ -15,7 +15,10 @@ namespace TextDiff.Core;
 /// - Tracks previous match position for maintaining relative positions across blocks
 /// - Selects the closest position among candidates with similar scores
 ///
-/// Matching algorithm:
+/// When the diff has hunk line numbers, the best-matching candidate nearest to the stated
+/// line (shifted by the drift of the previous hunk) is chosen.
+///
+/// Matching algorithm without line numbers:
 /// 1. Attempts matching at all possible positions in the document
 /// 2. Validates context text similarity
 /// 3. Calculates match score based on content, whitespace, and empty lines
@@ -24,6 +27,7 @@ namespace TextDiff.Core;
 public class ContextMatcher : IContextMatcher
 {
     private int _lastMatchEnd = 0;
+    private int _drift = 0; // applied position minus stated position of the last numbered block
     private const double CONTINUITY_WEIGHT = 2.0;
     private const double CONTEXT_WEIGHT = 1.0;
     private const double PATTERN_WEIGHT = 0.5;
@@ -32,6 +36,7 @@ public class ContextMatcher : IContextMatcher
     public void Reset()
     {
         _lastMatchEnd = 0;
+        _drift = 0;
     }
 
     /// <inheritdoc />
@@ -41,6 +46,14 @@ public class ContextMatcher : IContextMatcher
         ArgumentNullException.ThrowIfNull(block);
         if (startPosition < 0 || startPosition > documentLines.Length)
             throw new ArgumentOutOfRangeException(nameof(startPosition));
+
+        if (block.ExpectedPosition is int expected)
+        {
+            int position = FindNearestPosition(documentLines, startPosition, block, (long)expected + _drift);
+            _drift = position - expected;
+            _lastMatchEnd = position + block.BeforeContext.Count + block.Removals.Count;
+            return position;
+        }
 
         var candidates = new List<MatchCandidate>();
         bool isProgressiveBlock = IsProgressiveBlock(block);
@@ -68,6 +81,74 @@ public class ContextMatcher : IContextMatcher
         _lastMatchEnd = bestMatch.Position + block.BeforeContext.Count + block.Removals.Count;
 
         return bestMatch.Position;
+    }
+
+    /// <summary>
+    /// Finds the candidate with the best match quality, nearest to the expected position.
+    /// </summary>
+    private int FindNearestPosition(string[] documentLines, int startPosition, DiffBlock block, long expected)
+    {
+        int best = -1;
+        int bestQuality = -1;
+        long bestDistance = 0;
+
+        for (int i = startPosition; i <= documentLines.Length - block.BeforeContext.Count; i++)
+        {
+            // Past the expected position, later candidates are only farther away
+            if (bestQuality == ExactMatch && i > expected && i - expected > bestDistance)
+                break;
+
+            if (!ValidateRemovalPosition(documentLines, i, block) || !IsBasicContextMatch(documentLines, i, block))
+                continue;
+
+            int quality = GetMatchQuality(documentLines, i, block);
+            long distance = Math.Abs(i - expected);
+            if (quality > bestQuality || (quality == bestQuality && distance <= bestDistance))
+            {
+                best = i;
+                bestQuality = quality;
+                bestDistance = distance;
+            }
+        }
+
+        if (best < 0)
+            throw new InvalidOperationException($"Cannot find matching position for block: {block}");
+
+        return best;
+    }
+
+    private const int ExactMatch = 2;
+
+    /// <summary>
+    /// 2 = every line matches exactly, 1 = every line matches loosely,
+    /// 0 = the context after the change does not match. Blank context lines match anything.
+    /// </summary>
+    private static int GetMatchQuality(string[] documentLines, int position, DiffBlock block)
+    {
+        int removalStart = position + block.BeforeContext.Count;
+        int afterStart = removalStart + block.Removals.Count;
+        bool exact = true;
+
+        for (int i = 0; i < block.AfterContext.Count; i++)
+        {
+            var line = block.AfterContext[i];
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (afterStart + i >= documentLines.Length ||
+                !TextUtils.HasTextSimilarity(documentLines[afterStart + i], line))
+                return 0;
+            exact &= documentLines[afterStart + i] == line;
+        }
+
+        for (int i = 0; exact && i < block.BeforeContext.Count; i++)
+        {
+            var line = block.BeforeContext[i];
+            exact = string.IsNullOrWhiteSpace(line) || documentLines[position + i] == line;
+        }
+
+        for (int i = 0; exact && i < block.Removals.Count; i++)
+            exact = documentLines[removalStart + i] == block.Removals[i];
+
+        return exact ? ExactMatch : 1;
     }
 
     private bool IsProgressiveBlock(DiffBlock block)

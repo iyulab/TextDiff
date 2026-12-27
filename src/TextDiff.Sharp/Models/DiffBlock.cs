@@ -52,6 +52,12 @@ public class DiffBlock
     public List<string> AfterContext { get; } = new();
 
     /// <summary>
+    /// Zero-based line where the hunk header says this block starts in the original
+    /// document, or <see langword="null"/> when the diff carries no usable line number.
+    /// </summary>
+    internal int? ExpectedPosition { get; set; }
+
+    /// <summary>
     /// Determines whether this diff block contains any actual changes.
     /// </summary>
     /// <returns>

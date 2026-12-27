@@ -169,7 +169,7 @@ public class StreamingDiffProcessor
 
             int blockPosition = currentPosition;
 
-            if (block.BeforeContext.Any() || block.Removals.Any())
+            if (block.ExpectedPosition.HasValue || block.BeforeContext.Any() || block.Removals.Any())
             {
                 blockPosition = _contextMatcher.FindPosition(docLines, currentPosition, block);
             }
@@ -208,7 +208,7 @@ public class StreamingDiffProcessor
     {
         int blockPosition = currentPosition;
 
-        if (block.BeforeContext.Any() || block.Removals.Any())
+        if (block.ExpectedPosition.HasValue || block.BeforeContext.Any() || block.Removals.Any())
         {
             blockPosition = _contextMatcher.FindPosition(documentLines, currentPosition, block);
             if (blockPosition == -1)

@@ -11,11 +11,7 @@ public class HunkHeaderEdgeCaseTests
         string diff = "@@ -1,0 +2,2 @@\n+inserted1\n+inserted2";
         var result = _differ.Process(document, diff);
         var text = result.Text;
-        Assert.Contains("inserted1", text);
-        Assert.Contains("inserted2", text);
-        Assert.Contains("line1", text);
-        Assert.Contains("line2", text);
-        Assert.Contains("line3", text);
+        Assert.Equal("line1\ninserted1\ninserted2\nline2\nline3", text);
     }
 
     [Fact]

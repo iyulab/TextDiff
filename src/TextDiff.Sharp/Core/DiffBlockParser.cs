@@ -1,11 +1,22 @@
-﻿using TextDiff.Exceptions;
+﻿using System.Text.RegularExpressions;
+using TextDiff.Exceptions;
 
 namespace TextDiff.Core;
 
 public class DiffBlockParser : IDiffBlockParser
 {
+    private static readonly Regex HunkHeader = new(
+        @"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     public IEnumerable<DiffBlock> Parse(string[] diffLines)
     {
+        var isFileHeader = FindFileHeaders(diffLines);
+
+        // Zero-based original-document line of the next context/removal line,
+        // or null when the current hunk has no usable header.
+        int? oldLine = null;
+
         var currentBlock = new DiffBlock();
         var isInChanges = false;
         var startedAfterYield = false;
@@ -29,13 +40,9 @@ public class DiffBlockParser : IDiffBlockParser
             }
 
             // Skip file headers (standard and git extended).
-            // Use "--- " / "+++ " (with trailing space) rather than "---" / "+++"
-            // so that diff content lines whose payload starts with dashes or pluses
-            // are not misidentified as headers.  A real header always has a space
-            // after the three marker characters (e.g. "--- a/file.txt"), whereas a
-            // diff addition line with content "+++ foo" looks like "++++ foo" in the
-            // raw diff — four pluses, not three followed by a space.
-            if (line.StartsWith("--- ") || line.StartsWith("+++ ") ||
+            // "--- " / "+++ " is ambiguous: removing "-- foo" also yields "--- foo".
+            // FindFileHeaders resolves it using the line counts of the hunk header.
+            if (isFileHeader[i] ||
                 line.StartsWith("index ") ||
                 line.StartsWith("old mode ") || line.StartsWith("new mode ") ||
                 line.StartsWith("new file mode ") || line.StartsWith("deleted file mode ") ||
@@ -56,6 +63,7 @@ public class DiffBlockParser : IDiffBlockParser
                 currentBlock = new DiffBlock();
                 isInChanges = false;
                 startedAfterYield = false;
+                oldLine = null;
                 continue;
             }
 
@@ -74,6 +82,7 @@ public class DiffBlockParser : IDiffBlockParser
                 currentBlock = new DiffBlock();
                 isInChanges = false;
                 startedAfterYield = false;
+                oldLine = TryParseHunkHeader(line, out var hunk) ? hunk.OldIndex : null;
                 continue;
             }
 
@@ -86,7 +95,7 @@ public class DiffBlockParser : IDiffBlockParser
                 }
                 else
                 {
-                    if (HasMoreChanges(diffLines, i + 1))
+                    if (HasMoreChanges(diffLines, isFileHeader, i + 1))
                     {
                         yield return currentBlock;
                         currentBlock = new DiffBlock();
@@ -98,6 +107,7 @@ public class DiffBlockParser : IDiffBlockParser
                         currentBlock.AfterContext.Add(line);
                     }
                 }
+                oldLine++;
                 continue;
             }
 
@@ -107,6 +117,13 @@ public class DiffBlockParser : IDiffBlockParser
 
             // Extract content after the prefix character (space/+/-)
             string content = DiffLineHelper.ExtractContent(line);
+
+            // The first change fixes the block's start: its leading context is contiguous
+            if (line[0] != ' ' && !isInChanges)
+                currentBlock.ExpectedPosition = oldLine - currentBlock.BeforeContext.Count;
+
+            if (line[0] != '+')
+                oldLine++;
 
             switch (line[0])
             {
@@ -123,7 +140,7 @@ public class DiffBlockParser : IDiffBlockParser
                     }
                     else
                     {
-                        if (HasMoreChanges(diffLines, i + 1))
+                        if (HasMoreChanges(diffLines, isFileHeader, i + 1))
                         {
                             yield return currentBlock;
                             currentBlock = new DiffBlock();
@@ -158,13 +175,92 @@ public class DiffBlockParser : IDiffBlockParser
         }
     }
 
-    private bool HasMoreChanges(string[] lines, int startIndex)
+    private readonly record struct HunkRange(int OldIndex, int OldCount, int NewCount);
+
+    private static bool TryParseHunkHeader(string line, out HunkRange range)
+    {
+        range = default;
+        var match = HunkHeader.Match(line);
+        if (!match.Success ||
+            !int.TryParse(match.Groups[1].Value, out int oldStart) ||
+            !TryParseCount(match.Groups[2], out int oldCount) ||
+            !TryParseCount(match.Groups[4], out int newCount))
+            return false;
+
+        // With a zero count, the start is the line *before* the insertion point
+        int oldIndex = oldCount == 0 ? oldStart : Math.Max(0, oldStart - 1);
+        range = new HunkRange(oldIndex, oldCount, newCount);
+        return true;
+    }
+
+    private static bool TryParseCount(Group group, out int count)
+    {
+        count = 1; // an omitted count means 1
+        return !group.Success || int.TryParse(group.Value, out count);
+    }
+
+    /// <summary>
+    /// Marks the "--- " / "+++ " lines that are file headers. Inside a hunk, as measured
+    /// by the counts in its header, such lines are removals/additions. Without usable
+    /// counts they are taken as file headers.
+    /// </summary>
+    private static bool[] FindFileHeaders(string[] lines)
+    {
+        var isFileHeader = new bool[lines.Length];
+        int oldRemaining = 0, newRemaining = 0;
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+
+            if (line.StartsWith("@@"))
+            {
+                bool parsed = TryParseHunkHeader(line, out var hunk);
+                oldRemaining = parsed ? hunk.OldCount : 0;
+                newRemaining = parsed ? hunk.NewCount : 0;
+                continue;
+            }
+
+            if (line.StartsWith("diff ") || line.Equals("..."))
+            {
+                oldRemaining = newRemaining = 0;
+                continue;
+            }
+
+            if (line.StartsWith("--- "))
+            {
+                // A complete file header while the hunk still expects more lines means the
+                // counts are overstated. If they were right, this pair would end the hunk.
+                bool overstated = (oldRemaining != 1 || newRemaining != 1) &&
+                    i + 2 < lines.Length &&
+                    lines[i + 1].StartsWith("+++ ") && lines[i + 2].StartsWith("@@");
+                if (overstated)
+                    oldRemaining = newRemaining = 0;
+                isFileHeader[i] = oldRemaining <= 0;
+            }
+            else if (line.StartsWith("+++ "))
+            {
+                isFileHeader[i] = newRemaining <= 0;
+            }
+
+            if (isFileHeader[i])
+                continue;
+
+            char prefix = line.Length == 0 ? ' ' : line[0];
+            if (prefix is ' ' or '-') oldRemaining--;
+            if (prefix is ' ' or '+') newRemaining--;
+        }
+
+        return isFileHeader;
+    }
+
+    private static bool HasMoreChanges(string[] lines, bool[] isFileHeader, int startIndex)
     {
         for (int i = startIndex; i < lines.Length; i++)
         {
             var line = lines[i];
             if (string.IsNullOrEmpty(line)) continue;
-            if (line.StartsWith("--- ") || line.StartsWith("+++ ") || line.StartsWith("@@"))
+            if (isFileHeader[i] || line.StartsWith("@@"))
                 continue;
             // Skip "No newline at end of file" marker
             if (line.StartsWith("\\"))

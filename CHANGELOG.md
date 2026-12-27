@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- Hunk header line numbers are now used. When the same code repeats, a hunk is applied at the best match nearest to its stated line, shifted by the drift of the previous hunk, instead of possibly changing an earlier copy. Diffs without line numbers are matched by score as before.
+- Insertions without context (`diff -U0`, e.g. `@@ -10,0 +11,2 @@`) go to the stated line instead of the current position. As a result, `IContextMatcher.FindPosition` is now also called for these blocks.
+- Removing a line that starts with `-- ` (SQL, Lua, Haskell comments) or adding one that starts with `++ ` is no longer dropped as a file header. This relies on the hunk header's line counts; in diffs without them, such lines are still read as file headers.
+
+---
+
 ## [1.4.0] — 2026-05-14
 
 ### Added
